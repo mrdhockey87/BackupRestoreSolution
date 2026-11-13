@@ -10,7 +10,7 @@ namespace SecureServerBackup
     static class VersionClass
     {
         public static string version_word = "Version:";
-        private static readonly string version_fallback_number = "6.3.5.85";
+        private static readonly string version_fallback_number = "6.3.5.95";
         // Get version from assembly - this will always match the project file version
         public static string version_string = GetAssemblyVersion();
 
@@ -69,6 +69,48 @@ namespace SecureServerBackup
 
 /*
  * 
+ * Version 6.3.5.95 RestoreItemSelectionWindow now opens immediately showing an indeterminate
+ *                  progress bar while archive contents are loaded on a background thread.
+ *                  Items are populated in batches of 200 with progress feedback so large
+ *                  backups no longer cause a hang. mdail 11/13/2026
+ * Version 6.3.5.94 Fixed UI thread hang after selecting partial restore. GetBackupItemsForRestorePoint
+ *                  was called synchronously on the UI thread; WIMApplyImage extraction blocked it.
+ *                  PromptForRestoreSelection is now async; item fetch runs on Task.Run with a wait
+ *                  cursor so the UI stays responsive until the file list is ready. mdail 11/13/2026
+ * Version 6.3.5.93 Fixed UI hang during restore-point scan. AnalyzeBackupFiles, GetRestorePointsForBackup,
+ *                  and IsSelectedFilesBackupArchive were calling GetBackupItemsForArchive for every backup
+ *                  file during classification. That now fully extracts the archive to a temp directory per
+ *                  backup which blocked the UI. Classification now uses file-name patterns only; content
+ *                  extraction is deferred until the user actually requests the item picker. mdail 11/13/2026
+ * Version 6.3.5.92 Fixed archive content listing to apply the SSB image to a temp directory and
+ *                  enumerate the extracted files with Win32 FindFirstFile/FindNextFile instead of
+ *                  relying on the WIM_MSG_PROCESS callback, which skips children when the first
+ *                  entry is excluded. This produces the full recursive file list in the picker.
+ *                  mdail 11/13/2026
+ * Version 6.3.5.91 Fixed archive content listing so each path is stripped of the temp apply-dir prefix
+ *                  before being returned to the UI. Previously the full absolute temp path was stored,
+ *                  making only the drive root and top-level folders visible in the item picker. Also
+ *                  filters out directory-only entries so only actual file paths appear in the list.
+ *                  mdail 11/13/2026
+ * Version 6.3.5.90 Rewrote native ListBackupContents to enumerate archive file paths directly via the
+ *                  WIM callback mechanism instead of mounting the image first. This eliminates repeated
+ *                  mount/unmount cycles, the filesystem_error exception during unmount, and the false
+ *                  empty item list caused by the exception path returning code -4. mdail 11/13/2026
+ * Version 6.3.5.89 Added restore-item listing cache keyed by backup path and image index so restore flows
+ *                  reuse previously enumerated archive contents instead of repeatedly remounting/listing the
+ *                  same SSB image during restore point and selected-item workflows. mdail 11/13/2026
+ * Version 6.3.5.88 Fixed selected-item restore enumeration to use the restore point's image index and list
+ *                  content from that specific archive image instead of always mounting image 1. Also kept
+ *                  large-list buffer growth logic so current backups no longer return false empty item lists.
+ *                  mdail 11/13/2026
+ * Version 6.3.5.87 Fixed restore item enumeration for larger file/folder backups by retrying backup-content
+ *                  listing with progressively larger buffers when the native list call reports truncation.
+ *                  This prevents false "No selectable files or folders were found" results when many items
+ *                  exist in the selected backup. mdail 11/13/2026
+ * Version 6.3.5.86 Fixed Selected Files & Folders capture filtering to resolve relative callback paths
+ *                  against the capture root before include matching. This keeps current backups from dropping
+ *                  selected entries and restores the restore-item picker list for new file/folder backups.
+ *                  mdail 11/13/2026
  * Version 6.3.5.85 Fixed the Selected Files & Folders restore-item discovery for current-format archives.
  *                  The native include filter now keeps exact selected paths and descendant selections in the
  *                  archive so restore selection lists populate instead of showing the empty "No selectable

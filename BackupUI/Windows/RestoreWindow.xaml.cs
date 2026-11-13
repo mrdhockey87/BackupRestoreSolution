@@ -181,7 +181,7 @@ namespace SecureServerBackup.Windows
                 {
                     var buffer = new StringBuilder(65536);
                     int result = BackupEngineInterop.ListBackupContents(
-                        backupPath, buffer, buffer.Capacity);
+                        backupPath, 1, buffer, buffer.Capacity);
 
                     if (result == 0)
                     {

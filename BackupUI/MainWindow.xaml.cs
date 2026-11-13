@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using SecureServerBackupCommon;
@@ -1203,14 +1204,7 @@ namespace SecureServerBackup
                 };
             }
 
-            IReadOnlyList<string> items = RestoreWindowNew.GetBackupItemsForRestorePoint(selectedRestorePoint);
-            if (items.Count == 0)
-            {
-                CustomDialogService.ShowWarning(this, "No selectable files or folders were found for the selected restore point.", "Restore Items Unavailable");
-                return null;
-            }
-
-            var itemWindow = new RestoreItemSelectionWindow(backup, selectedRestorePoint, items);
+            var itemWindow = new RestoreItemSelectionWindow(backup, selectedRestorePoint);
             WindowPositionManager.SetChildWindowPosition(itemWindow, this);
             if (itemWindow.ShowDialog() != true || itemWindow.SelectedItems.Count == 0)
             {

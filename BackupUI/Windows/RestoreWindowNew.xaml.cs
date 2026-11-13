@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -31,6 +32,7 @@ namespace SecureServerBackup.Windows
     public partial class RestoreWindowNew : Window
     {
         private const string RestoreLogJobName = "[Restore]";
+        private static readonly ConcurrentDictionary<string, IReadOnlyList<string>> RestoreItemCache = new(StringComparer.OrdinalIgnoreCase);
         private ObservableCollection<RestorePoint> restorePoints = new();
         private List<string> backupFiles = new();
         private readonly AvailableBackupInfo? _preloadedBackup;
@@ -377,6 +379,59 @@ namespace SecureServerBackup.Windows
                 .ToArray();
         }
 
+        private static IReadOnlyList<string> ListBackupItems(string listingPath, int imageIndex, string? cacheKey = null)
+        {
+            const int initialBufferSize = 32768;
+            const int maxBufferSize = 1024 * 1024;
+
+            int normalizedImageIndex = imageIndex > 0 ? imageIndex : 1;
+            string normalizedCacheKey = BuildRestoreItemCacheKey(cacheKey ?? listingPath, normalizedImageIndex);
+            if (RestoreItemCache.TryGetValue(normalizedCacheKey, out IReadOnlyList<string>? cachedItems))
+            {
+                return cachedItems;
+            }
+
+            int bufferSize = initialBufferSize;
+            while (bufferSize <= maxBufferSize)
+            {
+                var buffer = new StringBuilder(bufferSize);
+                int result = BackupEngineInterop.ListBackupContents(listingPath, normalizedImageIndex, buffer, buffer.Capacity);
+
+                if (result == 0)
+                {
+                    IReadOnlyList<string> items = ParseListedBackupItems(buffer.ToString());
+                    RestoreItemCache[normalizedCacheKey] = items;
+                    return items;
+                }
+
+                if (result == -3)
+                {
+                    if (bufferSize == maxBufferSize)
+                    {
+                        IReadOnlyList<string> items = ParseListedBackupItems(buffer.ToString());
+                        RestoreItemCache[normalizedCacheKey] = items;
+                        return items;
+                    }
+
+                    bufferSize *= 2;
+                    continue;
+                }
+
+                return Array.Empty<string>();
+            }
+
+            return Array.Empty<string>();
+        }
+
+        private static string BuildRestoreItemCacheKey(string backupPath, int imageIndex)
+        {
+            string normalizedPath = string.IsNullOrWhiteSpace(backupPath)
+                ? string.Empty
+                : Path.GetFullPath(backupPath);
+
+            return $"{normalizedPath}|{imageIndex}";
+        }
+
         private static bool TryGetFileBackupStartTime(string backupPath, out DateTime backupStartTime)
         {
             backupStartTime = default;
@@ -466,10 +521,11 @@ namespace SecureServerBackup.Windows
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(backupPath);
 
-            IReadOnlyList<string> backupItems = GetBackupItemsForArchive(backupPath);
-            string backupType = DetermineBackupTypeForArchive(backupPath, backupItems);
+            // Use file-name-only classification here to avoid extracting the archive
+            // (GetBackupItemsForArchive is expensive — it fully extracts to temp dir)
+            bool forceSingleRestorePoint = ShouldTreatBackupAsSingleFileRestorePoint(backupPath, Array.Empty<string>());
+            string backupType = DetermineBackupTypeForArchive(backupPath, Array.Empty<string>());
             IReadOnlyList<RestorePointArchiveImage> archiveImages = GetRestorePointArchiveImages(backupPath);
-            bool forceSingleRestorePoint = ShouldTreatBackupAsSingleFileRestorePoint(backupPath, backupItems);
             DateTime timestamp = GetRestorePointTimestamp(backupPath, archiveImages);
 
             return CreateRestorePointsForBackupFile(
@@ -674,14 +730,7 @@ namespace SecureServerBackup.Windows
             try
             {
                 using var preparedBackup = EncryptedBackupFileService.PrepareForRead(null, restorePoint.FilePath, Path.GetFileNameWithoutExtension(restorePoint.FilePath));
-                var buffer = new StringBuilder(32768);
-                int result = BackupEngineInterop.ListBackupContents(preparedBackup.WorkingPath, buffer, buffer.Capacity);
-                if (result != 0)
-                {
-                    return Array.Empty<string>();
-                }
-
-                return ParseListedBackupItems(buffer.ToString());
+                return ListBackupItems(preparedBackup.WorkingPath, restorePoint.ImageIndex, restorePoint.FilePath);
             }
             catch
             {
@@ -894,7 +943,9 @@ namespace SecureServerBackup.Windows
 
             foreach (string backup in backupFiles)
             {
-                if (ShouldTreatBackupAsSingleFileRestorePoint(backup, GetBackupItemsForArchive(backup)))
+                // Classify using file name only — do NOT call GetBackupItemsForArchive here because
+                // it extracts the full archive to a temp directory and blocks the UI thread.
+                if (ShouldTreatBackupAsSingleFileRestorePoint(backup, Array.Empty<string>()))
                 {
                     selectedFilesBackups.Add(backup);
                     continue;
@@ -946,9 +997,24 @@ namespace SecureServerBackup.Windows
 
         internal static bool IsSelectedFilesBackupArchive(string backupPath)
         {
-            IReadOnlyList<string> backupItems = GetBackupItemsForArchive(backupPath);
+            if (string.IsNullOrWhiteSpace(backupPath))
+            {
+                return false;
+            }
 
-            return ShouldTreatBackupAsSingleFileRestorePoint(backupPath, backupItems);
+            if (!string.Equals(Path.GetExtension(backupPath), ".ssb", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            // Fast path: file name carries enough info to decide without opening the archive
+            string fileName = Path.GetFileName(backupPath);
+            if (fileName.Contains("_SelectedFiles_", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return ShouldTreatBackupAsSingleFileRestorePoint(backupPath, Array.Empty<string>());
         }
 
         internal static bool ShouldTreatBackupAsSingleFileRestorePoint(string backupPath, IReadOnlyList<string> backupItems)
@@ -981,18 +1047,7 @@ namespace SecureServerBackup.Windows
             try
             {
                 using var preparedBackup = EncryptedBackupFileService.PrepareForRead(null, backupPath, Path.GetFileNameWithoutExtension(backupPath));
-                var buffer = new StringBuilder(32768);
-                int result = BackupEngineInterop.ListBackupContents(preparedBackup.WorkingPath, buffer, buffer.Capacity);
-                if (result != 0)
-                {
-                    return Array.Empty<string>();
-                }
-
-                return buffer.ToString()
-                    .Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                    .Select(item => item.Trim())
-                    .Where(item => !string.IsNullOrWhiteSpace(item))
-                    .ToArray();
+                return ListBackupItems(preparedBackup.WorkingPath, imageIndex: 1, backupPath);
             }
             catch
             {
@@ -1273,14 +1328,11 @@ namespace SecureServerBackup.Windows
                 try
                 {
                     _isHyperVBackupPoint = HyperVRestorePointHelper.IsHyperVBackupPoint(backupFile);
-                    var buffer = new StringBuilder(32768);
                     using var preparedBackup = EncryptedBackupFileService.PrepareForRead(this, backupFile, Path.GetFileNameWithoutExtension(backupFile));
-                    int result = BackupEngineInterop.ListBackupContents(preparedBackup.WorkingPath, buffer, buffer.Capacity);
+                    var items = ListBackupItems(preparedBackup.WorkingPath, imageIndex: 1, backupFile);
 
-                    if (result == 0)
+                    if (items.Count > 0)
                     {
-                        var items = ParseListedBackupItems(buffer.ToString());
-
                         Dispatcher.Invoke(() =>
                         {
                             lstBackupItems.Items.Clear();
